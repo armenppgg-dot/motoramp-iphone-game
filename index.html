@@ -1,0 +1,529 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, user-scalable=no" />
+  <title>Moto Ramp iPhone Game</title>
+  <style>
+    :root {
+      --bg: #0f1726;
+      --panel: #1c2738;
+      --panel-2: #111a28;
+      --text: #f5f8ff;
+      --muted: #9cb0cc;
+      --btn: #2f4f75;
+      --btn-active: #3d6698;
+      --danger: #8a3443;
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-tap-highlight-color: transparent;
+    }
+
+    html,
+    body {
+      margin: 0;
+      height: 100%;
+      background: var(--bg);
+      color: var(--text);
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI", Roboto, sans-serif;
+      touch-action: none;
+      overflow: hidden;
+    }
+
+    .app {
+      width: min(100vw, 430px);
+      height: 100dvh;
+      margin: 0 auto;
+      display: grid;
+      grid-template-rows: auto 1fr auto;
+      gap: 10px;
+      padding: max(10px, env(safe-area-inset-top)) 10px max(10px, env(safe-area-inset-bottom));
+    }
+
+    .top {
+      background: var(--panel);
+      border-radius: 16px;
+      padding: 12px;
+    }
+
+    .top h1 {
+      margin: 0;
+      font-size: 20px;
+      line-height: 1.2;
+      letter-spacing: 0.2px;
+    }
+
+    .top p {
+      margin: 6px 0 0;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.35;
+    }
+
+    .game-wrap {
+      position: relative;
+      background: var(--panel-2);
+      border-radius: 18px;
+      overflow: hidden;
+      min-height: 0;
+    }
+
+    canvas {
+      width: 100%;
+      height: 100%;
+      display: block;
+      background: #111a28;
+    }
+
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      background: rgba(9, 14, 22, 0.62);
+      transition: opacity 180ms ease;
+      z-index: 5;
+    }
+
+    .overlay.hidden {
+      opacity: 0;
+      pointer-events: none;
+    }
+
+    .overlay-card {
+      width: min(280px, calc(100% - 24px));
+      background: #1a2638;
+      border-radius: 14px;
+      padding: 14px;
+      text-align: center;
+      border: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .overlay-card h2 {
+      margin: 0 0 8px;
+      font-size: 18px;
+    }
+
+    .overlay-card p {
+      margin: 0;
+      color: var(--muted);
+      font-size: 13px;
+      line-height: 1.35;
+    }
+
+    .controls {
+      display: grid;
+      gap: 10px;
+      grid-template-columns: repeat(3, 1fr);
+      grid-template-areas:
+        "left gas right"
+        "brake restart restart";
+    }
+
+    .btn {
+      border: none;
+      border-radius: 14px;
+      min-height: 58px;
+      font-size: 18px;
+      font-weight: 600;
+      color: var(--text);
+      background: var(--btn);
+      touch-action: manipulation;
+    }
+
+    .btn:active,
+    .btn.active {
+      background: var(--btn-active);
+    }
+
+    .left { grid-area: left; }
+    .right { grid-area: right; }
+    .gas { grid-area: gas; }
+    .brake { grid-area: brake; }
+    .restart {
+      grid-area: restart;
+      background: var(--danger);
+    }
+  </style>
+</head>
+<body>
+  <main class="app">
+    <section class="top">
+      <h1>Moto Ramp</h1>
+      <p>Разгоняйся, объезжай препятствия и заезжай на трамплины. Мягко приземляйся и продолжай движение по трассе.</p>
+    </section>
+
+    <section class="game-wrap">
+      <canvas id="game" aria-label="Игровая зона"></canvas>
+      <div id="overlay" class="overlay">
+        <div class="overlay-card">
+          <h2>Старт</h2>
+          <p>Нажми ГАЗ, чтобы поехать. Управляй ВЛЕВО/ВПРАВО, ТОРМОЗ замедляет. Кнопка НАЧАТЬ СНАЧАЛА сбрасывает заезд.</p>
+        </div>
+      </div>
+    </section>
+
+    <section class="controls" aria-label="Управление">
+      <button class="btn left" data-control="left">◀︎</button>
+      <button class="btn gas" data-control="gas">ГАЗ</button>
+      <button class="btn right" data-control="right">▶︎</button>
+      <button class="btn brake" data-control="brake">ТОРМОЗ</button>
+      <button class="btn restart" data-control="restart">НАЧАТЬ СНАЧАЛА</button>
+    </section>
+  </main>
+
+  <script>
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+    const overlay = document.getElementById('overlay');
+
+    const state = {
+      running: false,
+      controls: { left: false, right: false, gas: false, brake: false },
+      bike: {
+        x: 0,
+        y: 0,
+        vx: 0,
+        vy: 0,
+        speed: 60,
+        targetLean: 0,
+        lean: 0,
+        grounded: true
+      },
+      world: {
+        distance: 0,
+        roadHalf: 100,
+        obstacles: [],
+        ramps: []
+      },
+      ui: { lastTime: 0 },
+      gameOver: false
+    };
+
+    function resize() {
+      const rect = canvas.getBoundingClientRect();
+      canvas.width = Math.floor(rect.width * devicePixelRatio);
+      canvas.height = Math.floor(rect.height * devicePixelRatio);
+      ctx.setTransform(devicePixelRatio, 0, 0, devicePixelRatio, 0, 0);
+      resetBike();
+    }
+
+    function resetBike() {
+      const h = canvas.getBoundingClientRect().height;
+      state.bike.x = 0;
+      state.bike.y = h * 0.77;
+      state.bike.vx = 0;
+      state.bike.vy = 0;
+      state.bike.speed = 60;
+      state.bike.grounded = true;
+      state.bike.lean = 0;
+      state.bike.targetLean = 0;
+    }
+
+    function resetWorld() {
+      state.world.distance = 0;
+      state.world.obstacles = [];
+      state.world.ramps = [];
+      let next = 280;
+      for (let i = 0; i < 30; i++) {
+        const laneOffset = (Math.random() * 140) - 70;
+        state.world.obstacles.push({ z: next, x: laneOffset, w: 24, h: 26, passed: false });
+        next += 160 + Math.random() * 110;
+        if (i % 3 === 0) {
+          state.world.ramps.push({ z: next - 70, x: (Math.random() * 120) - 60, w: 58, h: 14, used: false });
+        }
+      }
+    }
+
+    function restartGame() {
+      state.running = false;
+      state.gameOver = false;
+      overlay.classList.remove('hidden');
+      resetBike();
+      resetWorld();
+      stopEngineSound();
+    }
+
+    function ensureWorldFill() {
+      const furthest = Math.max(
+        ...state.world.obstacles.map(o => o.z),
+        ...state.world.ramps.map(r => r.z),
+        state.world.distance + 1000
+      );
+      let next = furthest + 180;
+      for (let i = 0; i < 8; i++) {
+        state.world.obstacles.push({ z: next, x: (Math.random() * 140) - 70, w: 24, h: 26, passed: false });
+        next += 180 + Math.random() * 140;
+        if (i % 2 === 1) {
+          state.world.ramps.push({ z: next - 70, x: (Math.random() * 120) - 60, w: 58, h: 14, used: false });
+        }
+      }
+    }
+
+    function bindControls() {
+      const buttons = document.querySelectorAll('[data-control]');
+      const hold = new Set(['left', 'right', 'gas', 'brake']);
+
+      const setControl = (name, active) => {
+        if (name === 'restart' && active) {
+          restartGame();
+          return;
+        }
+        if (!hold.has(name)) return;
+        state.controls[name] = active;
+        const btn = document.querySelector(`[data-control="${name}"]`);
+        if (btn) btn.classList.toggle('active', active);
+        if (name === 'gas' && active) {
+          if (!state.running) {
+            state.running = true;
+            overlay.classList.add('hidden');
+          }
+          startEngineSound();
+        }
+      };
+
+      buttons.forEach((btn) => {
+        const name = btn.dataset.control;
+        btn.addEventListener('pointerdown', (e) => {
+          e.preventDefault();
+          setControl(name, true);
+        });
+        btn.addEventListener('pointerup', (e) => {
+          e.preventDefault();
+          setControl(name, false);
+        });
+        btn.addEventListener('pointercancel', () => setControl(name, false));
+        btn.addEventListener('pointerleave', () => setControl(name, false));
+      });
+
+      window.addEventListener('blur', () => {
+        for (const key of hold) state.controls[key] = false;
+      });
+    }
+
+    function update(dt) {
+      const bike = state.bike;
+      const controls = state.controls;
+
+      const accel = controls.gas ? 58 : 0;
+      const brake = controls.brake ? 75 : 0;
+      const drag = 22;
+
+      bike.speed += (accel - brake - drag) * dt;
+      bike.speed = Math.max(45, Math.min(250, bike.speed));
+
+      const steerTarget = (controls.left ? -1 : 0) + (controls.right ? 1 : 0);
+      const steerAccel = 380;
+      bike.vx += steerTarget * steerAccel * dt;
+      bike.vx *= Math.exp(-6 * dt);
+      bike.x += bike.vx * dt;
+      bike.x = Math.max(-state.world.roadHalf + 18, Math.min(state.world.roadHalf - 18, bike.x));
+      bike.targetLean = steerTarget * 0.25;
+      bike.lean += (bike.targetLean - bike.lean) * Math.min(1, dt * 8);
+
+      const groundY = canvas.getBoundingClientRect().height * 0.77;
+      const gravity = 650;
+
+      bike.vy += gravity * dt;
+      bike.y += bike.vy * dt;
+      if (bike.y >= groundY) {
+        bike.y = groundY;
+        bike.vy = 0;
+        bike.grounded = true;
+      } else {
+        bike.grounded = false;
+      }
+
+      state.world.distance += bike.speed * dt;
+
+      for (const ramp of state.world.ramps) {
+        const dz = ramp.z - state.world.distance;
+        if (Math.abs(dz) < bike.speed * dt + 5 && Math.abs(bike.x - ramp.x) < (ramp.w * 0.6) && bike.grounded) {
+          bike.vy = -Math.min(220, 120 + bike.speed * 0.55);
+          bike.grounded = false;
+          ramp.used = true;
+        }
+      }
+
+      for (const obs of state.world.obstacles) {
+        const dz = obs.z - state.world.distance;
+        if (Math.abs(dz) < 14 && Math.abs(bike.x - obs.x) < 18 && bike.y > groundY - 12) {
+          bike.speed *= 0.55;
+        }
+      }
+
+      state.world.obstacles = state.world.obstacles.filter(o => o.z > state.world.distance - 120);
+      state.world.ramps = state.world.ramps.filter(r => r.z > state.world.distance - 120);
+      if (state.world.obstacles.length < 18) ensureWorldFill();
+
+      updateEngineSound();
+    }
+
+    function draw() {
+      const w = canvas.getBoundingClientRect().width;
+      const h = canvas.getBoundingClientRect().height;
+      ctx.clearRect(0, 0, w, h);
+
+      ctx.fillStyle = '#0b1220';
+      ctx.fillRect(0, 0, w, h);
+
+      const roadTopW = w * 0.38;
+      const roadBottomW = w * 0.92;
+      ctx.beginPath();
+      ctx.moveTo((w - roadTopW) / 2, h * 0.14);
+      ctx.lineTo((w + roadTopW) / 2, h * 0.14);
+      ctx.lineTo((w + roadBottomW) / 2, h);
+      ctx.lineTo((w - roadBottomW) / 2, h);
+      ctx.closePath();
+      ctx.fillStyle = '#2a313d';
+      ctx.fill();
+
+      const speedFactor = Math.max(0, (state.bike.speed - 45) / (250 - 45));
+
+      ctx.strokeStyle = '#8ea0b8';
+      ctx.lineWidth = 2;
+      for (let i = 0; i < 16; i++) {
+        const flow = 0.045 + speedFactor * 0.085;
+        const t = ((state.world.distance * flow + i) % 16) / 16;
+        const y = h * 0.14 + (1 - t) * (h * 0.86);
+        const spread = roadTopW * 0.15 + (1 - t) * (roadBottomW * 0.2);
+        ctx.beginPath();
+        ctx.moveTo(w / 2 - spread * 0.2, y);
+        ctx.lineTo(w / 2 + spread * 0.2, y);
+        ctx.stroke();
+      }
+
+      const drawObj = (obj, color, isRamp = false) => {
+        const dz = obj.z - state.world.distance;
+        const far = 620;
+        if (dz < -20 || dz > far) return;
+        const p = 1 - Math.min(1, dz / far);
+        const depth = Math.pow(p, 1.25);
+        const y = h * 0.16 + depth * (h * 0.76);
+        const scale = 0.28 + depth * 0.94;
+        const x = w / 2 + obj.x * scale;
+        const ww = obj.w * scale;
+        const hh = obj.h * scale;
+        ctx.fillStyle = color;
+        if (isRamp) {
+          ctx.beginPath();
+          ctx.moveTo(x - ww / 2, y + hh / 2);
+          ctx.lineTo(x + ww / 2, y + hh / 2);
+          ctx.lineTo(x + ww / 4, y - hh / 2);
+          ctx.lineTo(x - ww / 2, y - hh / 2);
+          ctx.closePath();
+          ctx.fill();
+        } else {
+          ctx.fillRect(x - ww / 2, y - hh, ww, hh);
+        }
+      };
+
+      for (const ramp of state.world.ramps) drawObj(ramp, '#d8a45c', true);
+      for (const obs of state.world.obstacles) drawObj(obs, '#cf5f6d');
+
+      const bike = state.bike;
+      ctx.save();
+      ctx.translate(w / 2 + bike.x, bike.y);
+      ctx.rotate(bike.lean);
+      ctx.fillStyle = '#67c5ff';
+      ctx.fillRect(-16, -10, 32, 10);
+      ctx.fillStyle = '#0b1220';
+      ctx.beginPath();
+      ctx.arc(-10, 0, 6, 0, Math.PI * 2);
+      ctx.arc(10, 0, 6, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.restore();
+
+      ctx.fillStyle = '#f5f8ff';
+      ctx.font = '600 14px -apple-system, BlinkMacSystemFont, sans-serif';
+      ctx.fillText(`Скорость: ${Math.round(state.bike.speed)} км/ч`, 12, 22);
+    }
+
+    let audioCtx;
+    let engineGain;
+    let engineOsc;
+    let engineFilter;
+
+    function startEngineSound() {
+      if (audioCtx && engineOsc) return;
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      if (audioCtx.state === 'suspended') audioCtx.resume();
+
+      engineOsc = audioCtx.createOscillator();
+      const hum = audioCtx.createOscillator();
+      engineFilter = audioCtx.createBiquadFilter();
+      engineFilter.type = 'lowpass';
+      engineFilter.frequency.value = 420;
+      engineGain = audioCtx.createGain();
+      const humGain = audioCtx.createGain();
+
+      engineOsc.type = 'sawtooth';
+      hum.type = 'triangle';
+      engineOsc.frequency.value = 80;
+      hum.frequency.value = 40;
+      engineGain.gain.value = 0.02;
+      humGain.gain.value = 0.015;
+
+      engineOsc.connect(engineFilter);
+      hum.connect(engineFilter);
+      engineFilter.connect(engineGain);
+      engineFilter.connect(humGain);
+      engineGain.connect(audioCtx.destination);
+      humGain.connect(audioCtx.destination);
+
+      engineOsc.start();
+      hum.start();
+
+      engineOsc.hum = hum;
+      engineOsc.humGain = humGain;
+    }
+
+    function updateEngineSound() {
+      if (!engineOsc || !engineGain || !state.running) return;
+      const s = state.bike.speed;
+      const t = (s - 45) / (250 - 45);
+      const targetFreq = 74 + t * 72;
+      const targetGain = 0.018 + t * 0.05 + (state.controls.gas ? 0.013 : 0);
+
+      engineOsc.frequency.setTargetAtTime(targetFreq, audioCtx.currentTime, 0.05);
+      engineOsc.hum.frequency.setTargetAtTime(targetFreq * 0.55, audioCtx.currentTime, 0.06);
+      engineGain.gain.setTargetAtTime(targetGain, audioCtx.currentTime, 0.05);
+      engineOsc.humGain.gain.setTargetAtTime(targetGain * 0.6, audioCtx.currentTime, 0.07);
+      if (engineFilter) {
+        engineFilter.frequency.setTargetAtTime(320 + t * 580, audioCtx.currentTime, 0.08);
+      }
+    }
+
+    function stopEngineSound() {
+      if (!audioCtx || !engineOsc || !engineGain) return;
+      engineGain.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.08);
+      engineOsc.humGain.gain.setTargetAtTime(0.0001, audioCtx.currentTime, 0.08);
+      setTimeout(() => {
+        if (engineOsc) {
+          engineOsc.stop();
+          engineOsc.hum.stop();
+        }
+        engineOsc = null;
+        engineGain = null;
+      }, 150);
+    }
+
+    function loop(time) {
+      const dt = Math.min(0.033, (time - state.ui.lastTime) / 1000 || 0.016);
+      state.ui.lastTime = time;
+      if (state.running) update(dt);
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    resetWorld();
+    bindControls();
+    resize();
+    window.addEventListener('resize', resize);
+    requestAnimationFrame(loop);
+  </script>
+</body>
+</html>
